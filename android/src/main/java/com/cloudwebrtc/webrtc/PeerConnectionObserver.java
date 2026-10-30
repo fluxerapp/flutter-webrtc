@@ -354,45 +354,60 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
         rtcStatsReport -> handleStatsReport(rtcStatsReport, result));
   }
 
+  // Observer callbacks return to JNI on the signaling thread. A pending
+  // exception there makes libwebrtc abort (jvm.cc HandleException).
+  private void safeObserver(String name, Runnable body) {
+    try {
+      body.run();
+    } catch (Throwable t) {
+      Log.e(TAG, name + " failed", t);
+    }
+  }
+
   @Override
   public void onIceCandidate(final IceCandidate candidate) {
-    Log.d(TAG, "onIceCandidate");
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "onCandidate");
-    params.putMap("candidate", candidateToMap(candidate));
-    sendEvent(params);
+    safeObserver("onIceCandidate", () -> {
+      Log.d(TAG, "onIceCandidate");
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "onCandidate");
+      params.putMap("candidate", candidateToMap(candidate));
+      sendEvent(params);
+    });
   }
 
   @Override
   public void onSelectedCandidatePairChanged(CandidatePairChangeEvent event) {
-    Log.d(TAG, "onSelectedCandidatePairChanged");
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "onSelectedCandidatePairChanged");
-    ConstraintsMap candidateParams = new ConstraintsMap();
-    candidateParams.putInt("lastDataReceivedMs", event.lastDataReceivedMs);
-    candidateParams.putMap("local", candidateToMap(event.local));
-    candidateParams.putMap("remote", candidateToMap(event.remote));
-    candidateParams.putString("reason", event.reason);
-    params.putMap("candidate", candidateParams.toMap());
-    sendEvent(params);
+    safeObserver("onSelectedCandidatePairChanged", () -> {
+      Log.d(TAG, "onSelectedCandidatePairChanged");
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "onSelectedCandidatePairChanged");
+      ConstraintsMap candidateParams = new ConstraintsMap();
+      candidateParams.putInt("lastDataReceivedMs", event.lastDataReceivedMs);
+      candidateParams.putMap("local", candidateToMap(event.local));
+      candidateParams.putMap("remote", candidateToMap(event.remote));
+      candidateParams.putString("reason", event.reason);
+      params.putMap("candidate", candidateParams.toMap());
+      sendEvent(params);
+    });
   }
 
   @Override
   public void onIceCandidatesRemoved(final IceCandidate[] candidates) {
-    Log.d(TAG, "onIceCandidatesRemoved");
+    safeObserver("onIceCandidatesRemoved", () -> Log.d(TAG, "onIceCandidatesRemoved"));
   }
 
   @Override
   public void onIceConnectionChange(PeerConnection.IceConnectionState iceConnectionState) {
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "iceConnectionState");
-    params.putString("state", Utils.iceConnectionStateString(iceConnectionState));
-    sendEvent(params);
+    safeObserver("onIceConnectionChange", () -> {
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "iceConnectionState");
+      params.putString("state", Utils.iceConnectionStateString(iceConnectionState));
+      sendEvent(params);
+    });
   }
 
   @Override
   public void onStandardizedIceConnectionChange(PeerConnection.IceConnectionState newState) {
-
   }
 
   @Override
@@ -401,11 +416,13 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
 
   @Override
   public void onIceGatheringChange(PeerConnection.IceGatheringState iceGatheringState) {
-    Log.d(TAG, "onIceGatheringChange" + iceGatheringState.name());
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "iceGatheringState");
-    params.putString("state", Utils.iceGatheringStateString(iceGatheringState));
-    sendEvent(params);
+    safeObserver("onIceGatheringChange", () -> {
+      Log.d(TAG, "onIceGatheringChange" + iceGatheringState.name());
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "iceGatheringState");
+      params.putString("state", Utils.iceGatheringStateString(iceGatheringState));
+      sendEvent(params);
+    });
   }
 
   private String getUIDForStream(MediaStream mediaStream) {
@@ -422,70 +439,89 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
 
   @Override
   public void onAddStream(MediaStream mediaStream) {
-    String streamUID = null;
-    String streamId = mediaStream.getId();
-    // The native WebRTC implementation has a special concept of a default
-    // MediaStream instance with the label default that the implementation
-    // reuses.
-    if ("default".equals(streamId)) {
-      for (Map.Entry<String, MediaStream> e
-          : remoteStreams.entrySet()) {
-        if (e.getValue().equals(mediaStream)) {
-          streamUID = e.getKey();
-          break;
+    safeObserver("onAddStream", () -> {
+      if (mediaStream == null) {
+        return;
+      }
+      String streamUID = null;
+      String streamId = mediaStream.getId();
+      // The native WebRTC implementation has a special concept of a default
+      // MediaStream instance with the label default that the implementation
+      // reuses.
+      if ("default".equals(streamId)) {
+        for (Map.Entry<String, MediaStream> e
+            : remoteStreams.entrySet()) {
+          if (e.getValue().equals(mediaStream)) {
+            streamUID = e.getKey();
+            break;
+          }
         }
       }
-    }
 
-    if (streamUID == null) {
-      streamUID = stateProvider.getNextStreamUUID();
-      remoteStreams.put(streamId, mediaStream);
-    }
+      if (streamUID == null) {
+        streamUID = stateProvider.getNextStreamUUID();
+        remoteStreams.put(streamId, mediaStream);
+      }
 
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "onAddStream");
-    params.putString("streamId", streamId);
-    params.putString("ownerTag", id);
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "onAddStream");
+      params.putString("streamId", streamId);
+      params.putString("ownerTag", id);
 
-    ConstraintsArray audioTracks = new ConstraintsArray();
-    ConstraintsArray videoTracks = new ConstraintsArray();
+      ConstraintsArray audioTracks = new ConstraintsArray();
+      ConstraintsArray videoTracks = new ConstraintsArray();
 
-    for (int i = 0; i < mediaStream.videoTracks.size(); i++) {
-      VideoTrack track = mediaStream.videoTracks.get(i);
-      String trackId = track.id();
+      for (int i = 0; i < mediaStream.videoTracks.size(); i++) {
+        VideoTrack track = mediaStream.videoTracks.get(i);
+        if (track == null) {
+          continue;
+        }
+        try {
+          String trackId = track.id();
 
-      remoteTracks.put(trackId, track);
-      stateProvider.onRemoteTrackAdded(id, streamId, track);
+          remoteTracks.put(trackId, track);
+          stateProvider.onRemoteTrackAdded(id, streamId, track);
 
-      ConstraintsMap trackInfo = new ConstraintsMap();
-      trackInfo.putString("id", trackId);
-      trackInfo.putString("label", "Video");
-      trackInfo.putString("kind", track.kind());
-      trackInfo.putBoolean("enabled", track.enabled());
-      trackInfo.putString("readyState", track.state().toString());
-      trackInfo.putBoolean("remote", true);
-      videoTracks.pushMap(trackInfo);
-    }
-    for (int i = 0; i < mediaStream.audioTracks.size(); i++) {
-      AudioTrack track = mediaStream.audioTracks.get(i);
-      String trackId = track.id();
+          ConstraintsMap trackInfo = new ConstraintsMap();
+          trackInfo.putString("id", trackId);
+          trackInfo.putString("label", "Video");
+          trackInfo.putString("kind", track.kind());
+          trackInfo.putBoolean("enabled", track.enabled());
+          trackInfo.putString("readyState", track.state().toString());
+          trackInfo.putBoolean("remote", true);
+          videoTracks.pushMap(trackInfo);
+        } catch (IllegalStateException e) {
+          Log.w(TAG, "onAddStream: skip disposed track", e);
+        }
+      }
+      for (int i = 0; i < mediaStream.audioTracks.size(); i++) {
+        AudioTrack track = mediaStream.audioTracks.get(i);
+        if (track == null) {
+          continue;
+        }
+        try {
+          String trackId = track.id();
 
-      remoteTracks.put(trackId, track);
-      stateProvider.onRemoteTrackAdded(id, streamId, track);
+          remoteTracks.put(trackId, track);
+          stateProvider.onRemoteTrackAdded(id, streamId, track);
 
-      ConstraintsMap trackInfo = new ConstraintsMap();
-      trackInfo.putString("id", trackId);
-      trackInfo.putString("label", "Audio");
-      trackInfo.putString("kind", track.kind());
-      trackInfo.putBoolean("enabled", track.enabled());
-      trackInfo.putString("readyState", track.state().toString());
-      trackInfo.putBoolean("remote", true);
-      audioTracks.pushMap(trackInfo);
-    }
-    params.putArray("audioTracks", audioTracks.toArrayList());
-    params.putArray("videoTracks", videoTracks.toArrayList());
+          ConstraintsMap trackInfo = new ConstraintsMap();
+          trackInfo.putString("id", trackId);
+          trackInfo.putString("label", "Audio");
+          trackInfo.putString("kind", track.kind());
+          trackInfo.putBoolean("enabled", track.enabled());
+          trackInfo.putString("readyState", track.state().toString());
+          trackInfo.putBoolean("remote", true);
+          audioTracks.pushMap(trackInfo);
+        } catch (IllegalStateException e) {
+          Log.w(TAG, "onAddStream: skip disposed track", e);
+        }
+      }
+      params.putArray("audioTracks", audioTracks.toArrayList());
+      params.putArray("videoTracks", videoTracks.toArrayList());
 
-    sendEvent(params);
+      sendEvent(params);
+    });
   }
 
   void sendEvent(ConstraintsMap event) {
@@ -496,20 +532,38 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
 
   @Override
   public void onRemoveStream(MediaStream mediaStream) {
+    safeObserver("onRemoveStream", () -> {
+      if (mediaStream == null) {
+        return;
+      }
+      String streamId = mediaStream.getId();
 
-    String streamId = mediaStream.getId();
+      for (VideoTrack track : mediaStream.videoTracks) {
+        if (track == null) {
+          continue;
+        }
+        try {
+          this.remoteTracks.remove(track.id(), track);
+        } catch (IllegalStateException e) {
+          Log.w(TAG, "onRemoveStream: skip disposed track", e);
+        }
+      }
+      for (AudioTrack track : mediaStream.audioTracks) {
+        if (track == null) {
+          continue;
+        }
+        try {
+          this.remoteTracks.remove(track.id(), track);
+        } catch (IllegalStateException e) {
+          Log.w(TAG, "onRemoveStream: skip disposed track", e);
+        }
+      }
 
-    for (VideoTrack track : mediaStream.videoTracks) {
-      this.remoteTracks.remove(track.id(), track);
-    }
-    for (AudioTrack track : mediaStream.audioTracks) {
-      this.remoteTracks.remove(track.id(), track);
-    }
-
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "onRemoveStream");
-    params.putString("streamId", streamId);
-    sendEvent(params);
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "onRemoveStream");
+      params.putString("streamId", streamId);
+      sendEvent(params);
+    });
   }
 
   @Override
@@ -518,115 +572,261 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
 
   @Override
   public void onAddTrack(RtpReceiver receiver, MediaStream[] mediaStreams) {
-    Log.d(TAG, "onAddTrack");
-    // for plan-b
-    for (MediaStream stream : mediaStreams) {
-      String streamId = stream.getId();
-      MediaStreamTrack track = receiver.track();
-      ConstraintsMap params = new ConstraintsMap();
-      params.putString("event", "onAddTrack");
-      params.putString("streamId", streamId);
-      params.putString("ownerTag", id);
-      params.putString("trackId", track.id());
-
-      String trackId = track.id();
-      ConstraintsMap trackInfo = new ConstraintsMap();
-      trackInfo.putString("id", trackId);
-      trackInfo.putString("label", track.kind());
-      trackInfo.putString("kind", track.kind());
-      trackInfo.putBoolean("enabled", track.enabled());
-      trackInfo.putString("readyState", track.state().toString());
-      trackInfo.putBoolean("remote", true);
-      params.putMap("track", trackInfo.toMap());
-      sendEvent(params);
-
-      if ("audio".equals(track.kind())) {
-        AudioSwitchManager.instance.start();
-      }
-    }
-
-    // For unified-plan
-    ConstraintsMap params = new ConstraintsMap();
-    ConstraintsArray streams = new ConstraintsArray();
-    for (int i = 0; i < mediaStreams.length; i++) {
-      MediaStream stream = mediaStreams[i];
-      streams.pushMap(new ConstraintsMap(mediaStreamToMap(stream)));
-    }
-
-    params.putString("event", "onTrack");
-    params.putArray("streams", streams.toArrayList());
-    params.putMap("track", mediaTrackToMap(receiver.track()));
-    params.putMap("receiver", rtpReceiverToMap(receiver));
-
-    if (this.configuration.sdpSemantics == PeerConnection.SdpSemantics.UNIFIED_PLAN) {
-      // Register the track object of this callback's receiver, as
-      // onAddStream does for Plan B. Without it a renderer resolves the
-      // track through peerConnection.getTransceivers(), whose next call (from
-      // here, or any getTransceivers/getReceivers from Dart) disposes the
-      // RtpTransceivers of the previous one, their receivers' tracks and,
-      // with them, every sink attached to those tracks: the renderer stops
-      // receiving frames while the track keeps decoding. The receiver of this
-      // callback is not part of those lists, so its track object stays valid.
-      MediaStreamTrack receiverTrack = receiver.track();
-      if (receiverTrack != null) {
-        String streamId = mediaStreams.length > 0 ? mediaStreams[0].getId() : "";
-        remoteTracks.put(receiverTrack.id(), receiverTrack);
-        remoteTracksByReceiver.put(receiver.id(), receiverTrack);
-        stateProvider.onRemoteTrackAdded(id, streamId, receiverTrack);
-      }
-
-      List<RtpTransceiver> transceivers = peerConnection.getTransceivers();
-      for (RtpTransceiver transceiver : transceivers) {
-        if (transceiver.getReceiver() != null && receiver.id().equals(transceiver.getReceiver().id())) {
-          String transceiverId = transceiver.getMid();
-          if (null == transceiverId) {
-            transceiverId = stateProvider.getNextStreamUUID();
-            this.transceivers.put(transceiverId,transceiver);
+    safeObserver("onAddTrack", () -> {
+      Log.d(TAG, "onAddTrack");
+      // for plan-b
+      if (mediaStreams != null && receiver != null) {
+        for (MediaStream stream : mediaStreams) {
+          if (stream == null) {
+            continue;
           }
-          params.putMap("transceiver", transceiverToMap(transceiverId, transceiver));
+          try {
+            MediaStreamTrack track = receiver.track();
+            if (track == null) {
+              continue;
+            }
+            String streamId = stream.getId();
+            ConstraintsMap params = new ConstraintsMap();
+            params.putString("event", "onAddTrack");
+            params.putString("streamId", streamId);
+            params.putString("ownerTag", id);
+            params.putString("trackId", track.id());
+
+            String trackId = track.id();
+            ConstraintsMap trackInfo = new ConstraintsMap();
+            trackInfo.putString("id", trackId);
+            trackInfo.putString("label", track.kind());
+            trackInfo.putString("kind", track.kind());
+            trackInfo.putBoolean("enabled", track.enabled());
+            trackInfo.putString("readyState", track.state().toString());
+            trackInfo.putBoolean("remote", true);
+            params.putMap("track", trackInfo.toMap());
+            sendEvent(params);
+
+            if ("audio".equals(track.kind())) {
+              try {
+                AudioSwitchManager.instance.start();
+              } catch (Throwable t) {
+                Log.e(TAG, "AudioSwitchManager.start failed", t);
+              }
+            }
+          } catch (IllegalStateException e) {
+            Log.w(TAG, "onAddTrack: skip disposed track", e);
+          }
         }
       }
-    }
-    sendEvent(params);
+
+      // Unified-plan onTrack still goes out when transceiver metadata is partial.
+      ConstraintsMap params = new ConstraintsMap();
+      ConstraintsArray streams = new ConstraintsArray();
+      if (mediaStreams != null) {
+        for (int i = 0; i < mediaStreams.length; i++) {
+          MediaStream stream = mediaStreams[i];
+          if (stream == null) {
+            continue;
+          }
+          Map<String, Object> streamMap = mediaStreamToMap(stream);
+          if (streamMap != null) {
+            streams.pushMap(new ConstraintsMap(streamMap));
+          }
+        }
+      }
+
+      params.putString("event", "onTrack");
+      params.putArray("streams", streams.toArrayList());
+      Map<String, Object> trackMap = null;
+      Map<String, Object> receiverMap = null;
+      if (receiver != null) {
+        try {
+          trackMap = mediaTrackToMap(receiver.track());
+        } catch (RuntimeException e) {
+          Log.w(TAG, "onAddTrack: receiver disposed", e);
+        }
+        receiverMap = rtpReceiverToMap(receiver);
+      }
+
+      if (this.configuration.sdpSemantics == PeerConnection.SdpSemantics.UNIFIED_PLAN) {
+        // Register the track object of this callback's receiver, as
+        // onAddStream does for Plan B. Without it a renderer resolves the
+        // track through peerConnection.getTransceivers(), whose next call (from
+        // here, or any getTransceivers/getReceivers from Dart) disposes the
+        // RtpTransceivers of the previous one, their receivers' tracks and,
+        // with them, every sink attached to those tracks: the renderer stops
+        // receiving frames while the track keeps decoding. The receiver of this
+        // callback is not part of those lists, so its track object stays valid.
+        // Must happen before getTransceivers().
+        MediaStreamTrack receiverTrack = null;
+        if (receiver != null) {
+          try {
+            receiverTrack = receiver.track();
+          } catch (IllegalStateException e) {
+            Log.w(TAG, "onAddTrack: receiver disposed", e);
+          }
+        }
+        if (receiverTrack != null) {
+          String streamId = "";
+          if (mediaStreams != null && mediaStreams.length > 0 && mediaStreams[0] != null) {
+            try {
+              streamId = mediaStreams[0].getId();
+            } catch (IllegalStateException e) {
+              Log.w(TAG, "onAddTrack: stream disposed", e);
+            }
+          }
+          try {
+            String trackId = receiverTrack.id();
+            remoteTracks.put(trackId, receiverTrack);
+            try {
+              remoteTracksByReceiver.put(receiver.id(), receiverTrack);
+            } catch (IllegalStateException e) {
+              Log.w(TAG, "onAddTrack: receiver disposed", e);
+            }
+            stateProvider.onRemoteTrackAdded(id, streamId, receiverTrack);
+          } catch (IllegalStateException e) {
+            Log.w(TAG, "onAddTrack: remote track already disposed", e);
+          }
+        }
+
+        if (receiver != null && peerConnection != null) {
+          try {
+            String receiverId = receiver.id();
+            List<RtpTransceiver> transceivers = peerConnection.getTransceivers();
+            for (RtpTransceiver transceiver : transceivers) {
+              if (transceiver == null) {
+                continue;
+              }
+              try {
+                RtpReceiver transceiverReceiver = transceiver.getReceiver();
+                if (transceiverReceiver == null || !receiverId.equals(transceiverReceiver.id())) {
+                  continue;
+                }
+                String transceiverId = transceiver.getMid();
+                if (null == transceiverId) {
+                  transceiverId = stateProvider.getNextStreamUUID();
+                  this.transceivers.put(transceiverId, transceiver);
+                }
+                Map<String, Object> transceiverMap = transceiverToMap(transceiverId, transceiver);
+                if (transceiverMap != null) {
+                  params.putMap("transceiver", transceiverMap);
+                }
+              } catch (RuntimeException e) {
+                Log.w(TAG, "onAddTrack: skip disposed transceiver", e);
+              }
+            }
+          } catch (RuntimeException e) {
+            Log.w(TAG, "onAddTrack: getTransceivers failed", e);
+          }
+        }
+      }
+      // Dart's onTrack parser requires a track id and a full receiver.
+      // A partial transceiver is omitted above so the event can still be delivered.
+      if (hasTrackIdentity(trackMap) && receiverMap != null) {
+        params.putMap("track", trackMap);
+        params.putMap("receiver", receiverMap);
+        sendEvent(params);
+      } else {
+        Log.w(TAG, "onAddTrack: skip onTrack, track not usable");
+      }
+    });
   }
 
   @Override
   public void onRemoveTrack(RtpReceiver rtpReceiver) {
-    Log.d(TAG, "onRemoveTrack");
+    safeObserver("onRemoveTrack", () -> {
+      Log.d(TAG, "onRemoveTrack");
+      if (rtpReceiver == null) {
+        return;
+      }
 
-    MediaStreamTrack track = rtpReceiver.track();
-    String trackId = track.id();
-    MediaStreamTrack registered = remoteTracksByReceiver.remove(rtpReceiver.id());
-    if (registered != null) {
+      MediaStreamTrack track = null;
+      try {
+        track = rtpReceiver.track();
+      } catch (IllegalStateException e) {
+        Log.w(TAG, "onRemoveTrack: receiver disposed", e);
+      }
+
+      String trackId = null;
+      if (track != null) {
+        try {
+          trackId = track.id();
+        } catch (IllegalStateException e) {
+          Log.w(TAG, "onRemoveTrack: track disposed", e);
+        }
+      }
+
+      String removedId = forgetRemoteTrack(rtpReceiver, trackId);
+      if (trackId == null) {
+        trackId = removedId;
+      }
+      // Dart reads trackId as a non-null String. Skip the event without it.
+      if (trackId == null) {
+        return;
+      }
+
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "onRemoveTrack");
+      params.putString("trackId", trackId);
+      if (track != null) {
+        ConstraintsMap trackInfo = new ConstraintsMap();
+        trackInfo.putString("id", trackId);
+        try {
+          trackInfo.putString("label", track.kind());
+          trackInfo.putString("kind", track.kind());
+          trackInfo.putBoolean("enabled", track.enabled());
+          trackInfo.putString("readyState", track.state().toString());
+        } catch (IllegalStateException e) {
+          Log.w(TAG, "onRemoveTrack: track disposed", e);
+        }
+        trackInfo.putBoolean("remote", true);
+        params.putMap("track", trackInfo.toMap());
+      }
+      sendEvent(params);
+    });
+  }
+
+  // Drops the track onAddTrack stored for this receiver. Returns its id when known.
+  @Nullable
+  private String forgetRemoteTrack(RtpReceiver rtpReceiver, @Nullable String trackId) {
+    String receiverId = null;
+    try {
+      receiverId = rtpReceiver.id();
+    } catch (IllegalStateException e) {
+      Log.w(TAG, "onRemoveTrack: receiver disposed", e);
+    }
+    if (receiverId == null) {
+      return trackId;
+    }
+    MediaStreamTrack registered = remoteTracksByReceiver.remove(receiverId);
+    if (registered == null) {
+      return trackId;
+    }
+    if (trackId == null) {
+      try {
+        trackId = registered.id();
+      } catch (IllegalStateException e) {
+        Log.w(TAG, "onRemoveTrack: registered track disposed", e);
+      }
+    }
+    if (trackId != null) {
       remoteTracks.remove(trackId, registered);
     }
-    ConstraintsMap trackInfo = new ConstraintsMap();
-    trackInfo.putString("id", trackId);
-    trackInfo.putString("label", track.kind());
-    trackInfo.putString("kind", track.kind());
-    trackInfo.putBoolean("enabled", track.enabled());
-    trackInfo.putString("readyState", track.state().toString());
-    trackInfo.putBoolean("remote", true);
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "onRemoveTrack");
-    params.putString("trackId", track.id());
-    params.putMap("track", trackInfo.toMap());
-    sendEvent(params);
+    return trackId;
   }
 
   @Override
   public void onDataChannel(DataChannel dataChannel) {
-    String flutterId = getNextDataChannelUUID();
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "didOpenDataChannel");
-    params.putInt("id", dataChannel.id());
-    params.putString("label", dataChannel.label());
-    params.putString("flutterId", flutterId);
+    safeObserver("onDataChannel", () -> {
+      String flutterId = getNextDataChannelUUID();
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "didOpenDataChannel");
+      params.putInt("id", dataChannel.id());
+      params.putString("label", dataChannel.label());
+      params.putString("flutterId", flutterId);
 
-    dataChannels.put(flutterId, dataChannel);
-    registerDataChannelObserver(flutterId, dataChannel);
+      dataChannels.put(flutterId, dataChannel);
+      registerDataChannelObserver(flutterId, dataChannel);
 
-    sendEvent(params);
+      sendEvent(params);
+    });
   }
 
   private void registerDataChannelObserver(String dcId, DataChannel dataChannel) {
@@ -639,26 +839,32 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
 
   @Override
   public void onRenegotiationNeeded() {
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "onRenegotiationNeeded");
-    sendEvent(params);
+    safeObserver("onRenegotiationNeeded", () -> {
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "onRenegotiationNeeded");
+      sendEvent(params);
+    });
   }
 
   @Override
   public void onSignalingChange(PeerConnection.SignalingState signalingState) {
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "signalingState");
-    params.putString("state", Utils.signalingStateString(signalingState));
-    sendEvent(params);
+    safeObserver("onSignalingChange", () -> {
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "signalingState");
+      params.putString("state", Utils.signalingStateString(signalingState));
+      sendEvent(params);
+    });
   }
 
   @Override
   public void onConnectionChange(PeerConnection.PeerConnectionState connectionState) {
-    Log.d(TAG, "onConnectionChange" + connectionState.name());
-    ConstraintsMap params = new ConstraintsMap();
-    params.putString("event", "peerConnectionState");
-    params.putString("state", Utils.connectionStateString(connectionState));
-    sendEvent(params);
+    safeObserver("onConnectionChange", () -> {
+      Log.d(TAG, "onConnectionChange" + connectionState.name());
+      ConstraintsMap params = new ConstraintsMap();
+      params.putString("event", "peerConnectionState");
+      params.putString("state", Utils.connectionStateString(connectionState));
+      sendEvent(params);
+    });
   }
 
   @Nullable
@@ -985,18 +1191,32 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
 
   @Nullable
   private Map<String, Object> mediaStreamToMap(MediaStream stream) {
+    if (stream == null) {
+      return null;
+    }
     ConstraintsMap params = new ConstraintsMap();
-    params.putString("streamId", stream.getId());
+    try {
+      params.putString("streamId", stream.getId());
+    } catch (IllegalStateException e) {
+      Log.w(TAG, "mediaStreamToMap: stream disposed", e);
+      return null;
+    }
     params.putString("ownerTag", id);
     ConstraintsArray audioTracks = new ConstraintsArray();
     ConstraintsArray videoTracks = new ConstraintsArray();
 
     for (MediaStreamTrack track : stream.audioTracks) {
-      audioTracks.pushMap(new ConstraintsMap(mediaTrackToMap(track)));
+      Map<String, Object> mapped = mediaTrackToMap(track);
+      if (hasTrackIdentity(mapped)) {
+        audioTracks.pushMap(new ConstraintsMap(mapped));
+      }
     }
 
     for (MediaStreamTrack track : stream.videoTracks) {
-      videoTracks.pushMap(new ConstraintsMap(mediaTrackToMap(track)));
+      Map<String, Object> mapped = mediaTrackToMap(track);
+      if (hasTrackIdentity(mapped)) {
+        videoTracks.pushMap(new ConstraintsMap(mapped));
+      }
     }
 
     params.putArray("audioTracks", audioTracks.toArrayList());
@@ -1004,15 +1224,34 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
     return params.toMap();
   }
 
+  private static boolean hasTrackIdentity(Map<String, Object> track) {
+    return track != null
+        && track.get("id") instanceof String
+        && track.get("label") instanceof String
+        && track.get("kind") instanceof String
+        && track.get("enabled") instanceof Boolean;
+  }
+
   @Nullable
   private Map<String, Object> mediaTrackToMap(MediaStreamTrack track) {
     ConstraintsMap info = new ConstraintsMap();
-    if (track != null) {
+    if (track == null) {
+      return info.toMap();
+    }
+    try {
       info.putString("id", track.id());
       info.putString("label", track.getClass() == VideoTrack.class ? "video" : "audio");
       info.putString("kind", track.kind());
       info.putBoolean("enabled", track.enabled());
+    } catch (IllegalStateException e) {
+      Log.w(TAG, "mediaTrackToMap: track disposed", e);
+      return info.toMap();
+    }
+    try {
       info.putString("readyState", track.state().toString());
+    } catch (IllegalStateException e) {
+      // id() can succeed on a track that state() then rejects.
+      Log.w(TAG, "mediaTrackToMap: track disposed", e);
     }
     return info.toMap();
   }
@@ -1027,35 +1266,76 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
     return info.toMap();
   }
 
+  @Nullable
   private Map<String, Object> rtpSenderToMap(RtpSender sender) {
+    if (sender == null) {
+      return null;
+    }
     ConstraintsMap info = new ConstraintsMap();
-    info.putString("senderId", sender.id());
-    info.putBoolean("ownsTrack", true);
-    info.putMap("dtmfSender", dtmfSenderToMap(sender.dtmf(), sender.id()));
-    info.putMap("rtpParameters", rtpParametersToMap(sender.getParameters()));
-    info.putMap("track", mediaTrackToMap(sender.track()));
+    try {
+      info.putString("senderId", sender.id());
+      info.putBoolean("ownsTrack", true);
+      info.putMap("dtmfSender", dtmfSenderToMap(sender.dtmf(), sender.id()));
+      info.putMap("rtpParameters", rtpParametersToMap(sender.getParameters()));
+      info.putMap("track", mediaTrackToMap(sender.track()));
+    } catch (RuntimeException e) {
+      Log.w(TAG, "rtpSenderToMap: sender disposed", e);
+      return null;
+    }
     return info.toMap();
   }
 
+  @Nullable
   private Map<String, Object> rtpReceiverToMap(RtpReceiver receiver) {
+    if (receiver == null) {
+      return null;
+    }
     ConstraintsMap info = new ConstraintsMap();
-    info.putString("receiverId", receiver.id());
-    info.putMap("rtpParameters", rtpParametersToMap(receiver.getParameters()));
-    info.putMap("track", mediaTrackToMap(receiver.track()));
+    try {
+      info.putString("receiverId", receiver.id());
+      info.putMap("rtpParameters", rtpParametersToMap(receiver.getParameters()));
+      Map<String, Object> track = mediaTrackToMap(receiver.track());
+      // Dart builds a non-null track from this map.
+      if (!hasTrackIdentity(track)) {
+        return null;
+      }
+      info.putMap("track", track);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "rtpReceiverToMap: receiver disposed", e);
+      return null;
+    }
     return info.toMap();
   }
 
+  @Nullable
   Map<String, Object> transceiverToMap(String transceiverId, RtpTransceiver transceiver) {
+    if (transceiver == null) {
+      return null;
+    }
     ConstraintsMap info = new ConstraintsMap();
     info.putString("transceiverId", transceiverId);
-    if (transceiver.getMid() == null) {
-      info.putString("mid", "");
-    } else {
-      info.putString("mid", transceiver.getMid());
+    try {
+      if (transceiver.getMid() == null) {
+        info.putString("mid", "");
+      } else {
+        info.putString("mid", transceiver.getMid());
+      }
+      String direction = transceiverDirectionString(transceiver.getDirection());
+      if (direction == null) {
+        return null;
+      }
+      info.putString("direction", direction);
+      Map<String, Object> sender = rtpSenderToMap(transceiver.getSender());
+      Map<String, Object> receiver = rtpReceiverToMap(transceiver.getReceiver());
+      if (sender == null || receiver == null) {
+        return null;
+      }
+      info.putMap("sender", sender);
+      info.putMap("receiver", receiver);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "transceiverToMap: transceiver disposed", e);
+      return null;
     }
-    info.putString("direction", transceiverDirectionString(transceiver.getDirection()));
-    info.putMap("sender", rtpSenderToMap(transceiver.getSender()));
-    info.putMap("receiver", rtpReceiverToMap(transceiver.getReceiver()));
     return info.toMap();
   }
 
@@ -1069,7 +1349,12 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
 
   public void addTrack(MediaStreamTrack track, List<String> streamIds, Result result) {
     RtpSender sender = peerConnection.addTrack(track, streamIds);
-    result.success(rtpSenderToMap(sender));
+    Map<String, Object> mapped = rtpSenderToMap(sender);
+    if (mapped == null) {
+      resultError("addTrack", "sender is null", result);
+      return;
+    }
+    result.success(mapped);
   }
 
   public void removeTrack(String senderId, Result result) {
@@ -1096,7 +1381,12 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
       transceiverId = stateProvider.getNextStreamUUID();
     }
     transceivers.put(transceiverId, transceiver);
-    result.success(transceiverToMap(transceiverId, transceiver));
+    Map<String, Object> mapped = transceiverToMap(transceiverId, transceiver);
+    if (mapped == null) {
+      resultError("addTransceiver", "transceiver is null", result);
+      return;
+    }
+    result.success(mapped);
   }
 
   public void addTransceiverOfType(String mediaType, Map<String, Object> transceiverInit, Result result) {
@@ -1111,7 +1401,12 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
       transceiverId = stateProvider.getNextStreamUUID();
     }
     transceivers.put(transceiverId, transceiver);
-    result.success(transceiverToMap(transceiverId, transceiver));
+    Map<String, Object> mapped = transceiverToMap(transceiverId, transceiver);
+    if (mapped == null) {
+      resultError("addTransceiverOfType", "transceiver is null", result);
+      return;
+    }
+    result.success(mapped);
   }
 
   public void rtpTransceiverSetDirection(String direction, String transceiverId, Result result) {
@@ -1236,7 +1531,11 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
     List<RtpSender> senders = peerConnection.getSenders();
     ConstraintsArray sendersParams = new ConstraintsArray();
     for (RtpSender sender : senders) {
-      sendersParams.pushMap(new ConstraintsMap(rtpSenderToMap(sender)));
+      Map<String, Object> mapped = rtpSenderToMap(sender);
+      if (mapped == null) {
+        continue;
+      }
+      sendersParams.pushMap(new ConstraintsMap(mapped));
     }
     ConstraintsMap params = new ConstraintsMap();
     params.putArray("senders", sendersParams.toArrayList());
@@ -1247,7 +1546,11 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
     List<RtpReceiver> receivers = peerConnection.getReceivers();
     ConstraintsArray receiversParams = new ConstraintsArray();
     for (RtpReceiver receiver : receivers) {
-      receiversParams.pushMap(new ConstraintsMap(rtpReceiverToMap(receiver)));
+      Map<String, Object> mapped = rtpReceiverToMap(receiver);
+      if (mapped == null) {
+        continue;
+      }
+      receiversParams.pushMap(new ConstraintsMap(mapped));
     }
     ConstraintsMap params = new ConstraintsMap();
     params.putArray("receivers", receiversParams.toArrayList());
@@ -1258,12 +1561,23 @@ class PeerConnectionObserver implements PeerConnection.Observer, EventChannel.St
     List<RtpTransceiver> transceivers = peerConnection.getTransceivers();
     ConstraintsArray transceiversParams = new ConstraintsArray();
     for (RtpTransceiver transceiver : transceivers) {
-      String transceiverId = transceiver.getMid();
-      if (null == transceiverId) {
-        transceiverId = stateProvider.getNextStreamUUID();
-        this.transceivers.put(transceiverId,transceiver);
+      if (transceiver == null) {
+        continue;
       }
-      transceiversParams.pushMap(new ConstraintsMap(transceiverToMap(transceiverId, transceiver)));
+      try {
+        String transceiverId = transceiver.getMid();
+        if (null == transceiverId) {
+          transceiverId = stateProvider.getNextStreamUUID();
+          this.transceivers.put(transceiverId, transceiver);
+        }
+        Map<String, Object> mapped = transceiverToMap(transceiverId, transceiver);
+        if (mapped == null) {
+          continue;
+        }
+        transceiversParams.pushMap(new ConstraintsMap(mapped));
+      } catch (RuntimeException e) {
+        Log.w(TAG, "getTransceivers: skip disposed transceiver", e);
+      }
     }
     ConstraintsMap params = new ConstraintsMap();
     params.putArray("transceivers", transceiversParams.toArrayList());
